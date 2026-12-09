@@ -35,12 +35,8 @@ load_dotenv()
 
 # total number of hdf files
 DFO_TOTAL_TILES = 287
-# an earlier download is reused, not downloaded again, with at least this
-# share of DFO_TOTAL_TILES
-DFO_MIN_TILE_SHARE = 0.8
-# a date's tiles are processed when there are at least this share of
-# DFO_TOTAL_TILES: better fewer tiles than a skipped date
-DFO_MIN_PROCESS_SHARE = 0.5
+# a date is processed with at least this share of DFO_TOTAL_TILES
+DFO_MIN_TILE_SHARE = 0.3
 DFO_MINIMUM_TILES = 280
 
 # a date still without DFO data this many days later gets an all-zero
@@ -155,24 +151,40 @@ def generate_procesing_list():
 
 def dfo_download(subfolder, year=None):
     """download a subfolder (day number) of a year's folder on the host
-    (default: the current year)"""
+    (default: the current year), from the tiles the host lists first:
+      - the host has at least DFO_MIN_TILE_SHARE of DFO_TOTAL_TILES and more
+        tiles than the earlier download here: that is cleared and the folder
+        downloaded again
+      - otherwise (the host below the share, or with no more tiles than are
+        here) nothing is downloaded: the tiles here are kept, and DFO_process
+        uses them when they are enough
+    True unless a download was made and failed"""
 
-    # check if there is unfinished download
+    cur_year = year or datetime.now(timezone.utc).year
     d_dir = os.path.join(settings.DFO_PROC_DIR, subfolder)
-    if os.path.exists(d_dir):
-        # return
-        # is file cases
-        if os.path.isfile(d_dir):
-            os.remove(d_dir)
-        elif (
-            len([f for f in os.listdir(d_dir) if f.endswith(".hdf")])
-            >= DFO_MIN_TILE_SHARE * DFO_TOTAL_TILES
-        ):
-            # enough tiles from an earlier run, nothing to download
-            return True
-        else:
-            # remove the subfolder
-            shutil.rmtree(d_dir)
+    # a file in place of the folder is a failed download (e.g. a login page)
+    if os.path.isfile(d_dir):
+        os.remove(d_dir)
+    local = (
+        len([f for f in os.listdir(d_dir) if f.endswith(".hdf")])
+        if os.path.isdir(d_dir)
+        else 0
+    )
+    # host_tiles reads only the year of the date
+    on_host = host_tiles(str(cur_year), subfolder)
+    minimum = DFO_MIN_TILE_SHARE * DFO_TOTAL_TILES
+    if on_host < minimum or on_host <= local:
+        logging.info(
+            f"DFO {cur_year}/{subfolder}: {on_host} tiles on the host, {local} "
+            f"here, at least {minimum:g} needed: not downloaded"
+        )
+        return True
+    logging.info(
+        f"DFO {cur_year}/{subfolder}: {on_host} tiles on the host, {local} "
+        "here: downloaded again"
+    )
+    if os.path.isdir(d_dir):
+        shutil.rmtree(d_dir)
 
     dfokey = (
         settings.config.get("dfo", "TOKEN")
@@ -314,7 +326,7 @@ def DFO_process(folder, adate):
         hdffiles.append(HDF)
 
     # check the number of files
-    if len(hdffiles) < DFO_MIN_PROCESS_SHARE * DFO_TOTAL_TILES:
+    if len(hdffiles) < DFO_MIN_TILE_SHARE * DFO_TOTAL_TILES:
         logging.warning(f"Not enough files: {folder}")
         return
 

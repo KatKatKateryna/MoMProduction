@@ -117,6 +117,12 @@ def _getParser():
         "--overwrite", action="store_true",
         help="BACKFILL: replace outputs that already exist (default: keep them)",
     )
+    parser.add_argument(
+        "--use-processing-dir", action="store_true",
+        help="BACKFILL: download and summarize in the Processing folder of "
+        "production.cfg, using and keeping what is there (default: a "
+        "temporary folder)",
+    )
 
     return parser
 
@@ -200,8 +206,11 @@ def run_backfill(results):
     if results.out_dir:
         # the MoM is made from the summaries just made there
         mom_options += ["--input-root", results.out_dir]
+    download_options = list(options)
+    if results.use_processing_dir:
+        download_options.append("--use-processing-dir")
     for script, script_options in (
-        ("online_download_and_summarize_all.py", options),
+        ("online_download_and_summarize_all.py", download_options),
         ("offline_mom_from_summaries.py", mom_options),
     ):
         logging.info(f"BACKFILL: {script} {' '.join(script_options)}")

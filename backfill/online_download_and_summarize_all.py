@@ -30,12 +30,16 @@ online_download_and_summarize_all.py
     the root the products go under, in the production layout (default: the
     folders of production.cfg). The working files go to a temporary folder,
     removed at the end, so nothing of the jobs' own Processing folder is used
-    or changed. An output already there is kept, unless --overwrite: then the
-    outputs of the window are deleted first and made again.
+    or changed; with --use-processing-dir they go to the Processing folder of
+    production.cfg instead, as the cron jobs use it: what an earlier run left
+    there is used (e.g. DFO tiles already downloaded, dfo_download) and kept.
+    An output already there is kept, unless --overwrite: then the outputs of
+    the window are deleted first and made again.
 
 **EXAMPLE** (from the repository root, conda environment active)
     python backfill/online_download_and_summarize_all.py --start 20261109
     python backfill/online_download_and_summarize_all.py --start 20261105 --end 20261106 --out-dir /data/rerun --overwrite
+    python backfill/online_download_and_summarize_all.py --start 20261202 --use-processing-dir
 """
 
 import argparse
@@ -61,12 +65,15 @@ from backfill_args import (  # noqa: E402
 HOURS = ["00", "06", "12", "18"]
 GFMS_HOURS = ["00", "03", "06", "09", "12", "15", "18", "21"]
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+# --use-processing-dir: the working files are the jobs' own, never deleted
+KEEP_WORKING_FILES = False
 
 
 def point_folders(out_dir, tmp_root):
     """every product folder of settings under out_dir, every working folder
     (but the log folder) under tmp_root, each where settings.py puts it under
-    WORKING_DIR"""
+    WORKING_DIR; tmp_root None: the working folders stay where settings.py
+    puts them"""
     work_root = settings.WORKING_DIR
     products, working = [], []
     for name in dir(settings):
@@ -78,6 +85,8 @@ def point_folders(out_dir, tmp_root):
         elif value.startswith(settings.WORKING_DIR + os.sep) and name != "LOG_DIR":
             working.append(name)
     point_at(out_dir, products)
+    if tmp_root is None:
+        working = []
     for name in working:
         rel = os.path.relpath(getattr(settings, name), work_root)
         setattr(settings, name, os.path.join(tmp_root, rel))
@@ -227,9 +236,12 @@ def dfo(dates, overwrite):
             logging.exception(f"DFO {adate} failed")
         finally:
             # DFO_process works inside the download folder; the tiles of a
-            # day are large
+            # day are large, the folder is deleted unless it is the jobs' own
+            # (--use-processing-dir): then, as in the DFO job, DFO_process
+            # has deleted the tiles of a date it made, and keeps them otherwise
             os.chdir(settings.BASE_DIR)
-            shutil.rmtree(day_dir, ignore_errors=True)
+            if not KEEP_WORKING_FILES:
+                shutil.rmtree(day_dir, ignore_errors=True)
 
 
 def viirs(dates, overwrite):
@@ -257,6 +269,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[2].strip())
     add_date_args(parser, by_cycle=False)
     add_output_args(parser)
+    parser.add_argument(
+        "--use-processing-dir", action="store_true",
+        help="work in the Processing folder of production.cfg, as the cron "
+        f"jobs do ({settings.WORKING_DIR}): what is already there is used "
+        "and kept (default: a temporary folder, removed at the end)",
+    )
     args = parser.parse_args()
 
     os.makedirs(LOG_DIR, exist_ok=True)
@@ -275,11 +293,17 @@ def main():
         sys.exit("no days between --start and --end (or today)")
     out_dir = os.path.abspath(args.out_dir)
     os.makedirs(settings.WORKING_DIR, exist_ok=True)
-    tmp_root = tempfile.mkdtemp(prefix="download_all_", dir=settings.WORKING_DIR)
+    global KEEP_WORKING_FILES
+    KEEP_WORKING_FILES = args.use_processing_dir
+    tmp_root = (
+        None
+        if args.use_processing_dir
+        else tempfile.mkdtemp(prefix="download_all_", dir=settings.WORKING_DIR)
+    )
     logging.info(
         f"download and summarize {dates[0]} - {dates[-1]} into {out_dir} "
-        f"(production root {DEFAULT_ROOT}), working files in {tmp_root}, "
-        f"overwrite={args.overwrite}"
+        f"(production root {DEFAULT_ROOT}), working files in "
+        f"{tmp_root or settings.WORKING_DIR}, overwrite={args.overwrite}"
     )
     try:
         point_folders(out_dir, tmp_root)
@@ -292,7 +316,8 @@ def main():
             finally:
                 os.chdir(settings.BASE_DIR)
     finally:
-        shutil.rmtree(tmp_root, ignore_errors=True)
+        if tmp_root:
+            shutil.rmtree(tmp_root, ignore_errors=True)
     logging.info(f"finished, log: {log_file}")
 
 
