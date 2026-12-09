@@ -275,6 +275,27 @@ def HWRF_extract_by_watershed(raintiff):
     return [output_csv, has_data]
 
 
+def HWRF_process_cycle(key, url):
+    """download, rain image and summary of a cycle (its datelist key and
+    host folder, generate_procesing_list); run in HWRF_PROC_DIR. The summary
+    csv, None when the host has no rainfall data for it"""
+    logging.info(f"check: {key}")
+    a_list = HWRF_download(url)
+    if len(a_list) == 0:
+        logging.info(f"no rainfall data {key}")
+        return None
+    logging.info(f"processing {key}")
+    newtiff = process_rain(key, a_list)
+    logging.info(f"processing {newtiff}")
+    [hwrfcsv, dataflag] = HWRF_extract_by_watershed(newtiff)
+    if not dataflag:
+        logging.info(f"no rain over watersheds, empty summary: {hwrfcsv}")
+        # if no csv produced, it shall just conitune to produce MoM output
+        # continue
+    logging.info(f"generated: {hwrfcsv}")
+    return hwrfcsv
+
+
 def HWRF_cron():
     """main cron script"""
 
@@ -304,20 +325,8 @@ def HWRF_cron():
 
     # download - process ascii
     for key in datelist:
-        logging.info(f"check: {key}")
-        a_list = HWRF_download(datelist[key])
-        if len(a_list) == 0:
-            logging.info(f"no rainfall data {key}")
+        if HWRF_process_cycle(key, datelist[key]) is None:
             continue
-        logging.info(f"processing {key}")
-        newtiff = process_rain(key, a_list)
-        logging.info(f"processing {newtiff}")
-        [hwrfcsv, dataflag] = HWRF_extract_by_watershed(newtiff)
-        if not dataflag:
-            logging.info(f"no rain over watersheds, empty summary: {hwrfcsv}")
-            # if no csv produced, it shall just conitune to produce MoM output
-            # continue
-        logging.info(f"generated: {hwrfcsv}")
 
         # run MoM update
         testdate = key

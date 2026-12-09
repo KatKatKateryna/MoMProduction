@@ -178,13 +178,19 @@ def rain_ranges(url):
     return ranges or None
 
 
+def record_path(cycle, storm):
+    """where HAFS_download keeps a storm's rain records of a cycle"""
+    name = f"{storm}.{cycle}.{settings.HAFS_MODEL}.parent.swath.prate.grb2"
+    return os.path.join(settings.HAFS_STEPS_DIR, cycle, name)
+
+
 def HAFS_download(cycle, storm):
     """rain rate records of a storm's swath file, unchanged, saved from the
     host in HAFS_steps/<cycle>/ (the swath file is ~300 MB, these ~1/10, and
     with the host's .idx only those are downloaded)"""
     url = swath_url(cycle, storm)
-    name = f"{storm}.{cycle}.{settings.HAFS_MODEL}.parent.swath.prate.grb2"
-    path = os.path.join(settings.HAFS_STEPS_DIR, cycle, name)
+    path = record_path(cycle, storm)
+    name = os.path.basename(path)
     if os.path.exists(path):
         return path
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -470,6 +476,32 @@ def published_storms(cycle, storms):
     return ready, missing
 
 
+def storms_rain(cycle, storms):
+    """the storms' 0-126 h rain merged into one grid (storm_rain, merge):
+    (grid, top, left, last hour), None without any storm"""
+    grids = []
+    hours = 0
+    for storm in storms:
+        grid, top, left, hour = storm_rain(cycle, storm)
+        hours = max(hours, hour)
+        grids.append((grid, top, left))
+        logging.info(f"HAFS {cycle}: {storm} max {np.nanmax(grid):.2f} in")
+    if not grids:
+        return None
+    grid, top, left = merge(grids)
+    return grid, top, left, hours
+
+
+def rain_summary(cycle, storms, rain, output_csv, steps_path):
+    """the summary output_csv and the step file steps_path of the storms'
+    merged rain (storms_rain), HAFS_extract_by_watershed over its 3 h steps"""
+    grid, top, left, hours = rain
+    return HAFS_extract_by_watershed(
+        output_csv, grid, top, left, lambda: merged_steps(cycle, storms), steps_path,
+        n_steps=hours // 3,
+    )
+
+
 def process_rain(cycle):
     """HAFS summary and image of one cycle; True once the cycle is
     settled (processed, or known to have nothing; then the summary is empty)"""
@@ -504,26 +536,19 @@ def process_rain(cycle):
         logging.warning(f"HAFS {cycle}: {storm} files missing, skipped")
     logging.info(f"HAFS {cycle}: storms {' '.join(ready)}")
 
-    grids = []
-    hours = 0
-    for storm in ready:
-        grid, top, left, hour = storm_rain(cycle, storm)
-        hours = max(hours, hour)
-        grids.append((grid, top, left))
-        logging.info(f"HAFS {cycle}: {storm} max {np.nanmax(grid):.2f} in")
-    if not grids:
+    rain = storms_rain(cycle, ready)
+    if rain is None:
         empty_summary(cycle, "no storm data")
         return True
 
-    grid, top, left = merge(grids)
+    grid, top, left, hours = rain
     raintiff = os.path.join(settings.HAFS_WORK_DIR, f"hafs.{cycle}rainfall.tiff")
     output_csv = os.path.join(settings.HAFS_WORK_DIR, f"hafs.{cycle}rainfall.csv")
     # the step file goes straight to its folder; only read with the summary
     steps_path = hafs_steps_csv(output_csv)
     write_tiff(raintiff, grid, top, left)
-    if np.nanmax(np.nan_to_num(grid)) > 0 and HAFS_extract_by_watershed(
-        output_csv, grid, top, left, lambda: merged_steps(cycle, ready), steps_path,
-        n_steps=hours // 3,
+    if np.nanmax(np.nan_to_num(grid)) > 0 and rain_summary(
+        cycle, ready, rain, output_csv, steps_path
     ):
         shutil.move(
             output_csv,

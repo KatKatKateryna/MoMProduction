@@ -10,7 +10,10 @@ offline_dfo_summaries_from_images.py
     (default: the folders of production.cfg) -- where
     online_dfo_images_from_host.py writes the images with the same
     --out-dir. An existing summary is kept, unless --overwrite; a date
-    without all four images, or today or later, is skipped.
+    without all four images, or today or later, is skipped. The layer
+    mosaics and tables are made, and kept, in the DFO job's own folder of the
+    date in the Processing folder of production.cfg (DFO_PROC_DIR/<day
+    number>), where DFO_process makes them.
 
 **EXAMPLE** (from the repository root, conda environment active)
     python backfill/offline_dfo_summaries_from_images.py --start 20261030 --end 20261031
@@ -20,14 +23,11 @@ offline_dfo_summaries_from_images.py
 import argparse
 import logging
 import os
-import shutil
 import sys
-import tempfile
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import pandas as pd  # noqa: E402
 from osgeo import gdal  # noqa: E402
 
 import settings  # noqa: E402
@@ -36,10 +36,10 @@ import processing.dfo.DFO_tool as dfo  # noqa: E402
 
 
 def rebuild(adate, overwrite):
-    images = {}
-    for flood in dfo.FLOOD_LAYERS:
-        layer = flood.replace(" ", "_")
-        images[layer] = os.path.join(settings.DFO_IMG_DIR, f"DFO_{adate}_{layer}.tiff")
+    images = {
+        flood.replace(" ", "_"): dfo.layer_image(flood, adate)
+        for flood in dfo.FLOOD_LAYERS
+    }
     missing = [p for p in images.values() if not os.path.exists(p)]
     if missing:
         logging.warning(f"{adate}: skipped, no {missing[0]}")
@@ -48,26 +48,24 @@ def rebuild(adate, overwrite):
     if os.path.exists(summary_csv) and not overwrite:
         logging.info(f"{adate}: kept, {summary_csv}")
         return
-    work = tempfile.mkdtemp(prefix=f"summary_{adate}_", dir=settings.DFO_PROC_DIR)
+    # the DFO job's folder of the date: its day number in the year
+    day = datetime.strptime(adate, "%Y%m%d").strftime("%j")
+    work = os.path.join(settings.DFO_PROC_DIR, day)
+    os.makedirs(work, exist_ok=True)
     cwd = os.getcwd()
     try:
         os.chdir(work)
-        csv_list = []
+        vrt_list = []
         for layer, image in images.items():
             # the job's extraction works on <layer>.vrt in the current folder
             vrt = f"{layer}.vrt"
             gdal.BuildVRT(vrt, [image]).FlushCache()
             dfo.dfo_extract_by_watershed(vrt)
-            csv_list.append(pd.read_csv(f"{layer}.csv"))
-        merged = csv_list[0].merge(csv_list[1], on="pfaf_id")
-        merged = merged.merge(csv_list[2], on="pfaf_id")
-        merged = merged.merge(csv_list[3], on="pfaf_id")
-        merged.to_csv(summary_csv + ".part")
-        os.replace(summary_csv + ".part", summary_csv)
-        logging.info(f"generated: {summary_csv}")
+            vrt_list.append(vrt)
+        # the DFO job's own summary of the four layer tables
+        dfo.dfo_summary(adate, vrt_list)
     finally:
         os.chdir(cwd)
-        shutil.rmtree(work, ignore_errors=True)
 
 
 def main():

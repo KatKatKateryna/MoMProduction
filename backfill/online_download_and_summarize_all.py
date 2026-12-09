@@ -28,27 +28,22 @@ online_download_and_summarize_all.py
 
     --start / --end: days, YYYYMMDD (--end default: today, UTC). --out-dir:
     the root the products go under, in the production layout (default: the
-    folders of production.cfg). The working files go to a temporary folder,
-    removed at the end, so nothing of the jobs' own Processing folder is used
-    or changed; with --use-processing-dir they go to the Processing folder of
-    production.cfg instead, as the cron jobs use it: what an earlier run left
-    there is used (e.g. DFO tiles already downloaded, dfo_download) and kept.
-    An output already there is kept, unless --overwrite: then the outputs of
-    the window are deleted first and made again.
+    folders of production.cfg). The working files go to the Processing
+    folder of production.cfg, as the cron jobs use it: what an earlier run
+    left there is used (e.g. DFO tiles already downloaded, dfo_download) and
+    kept. An output already there is kept, unless --overwrite: then the
+    outputs of the window are deleted first and made again.
 
 **EXAMPLE** (from the repository root, conda environment active)
     python backfill/online_download_and_summarize_all.py --start 20261109
     python backfill/online_download_and_summarize_all.py --start 20261105 --end 20261106 --out-dir /data/rerun --overwrite
-    python backfill/online_download_and_summarize_all.py --start 20261202 --use-processing-dir
 """
 
 import argparse
 import glob
 import logging
 import os
-import shutil
 import sys
-import tempfile
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -65,32 +60,19 @@ from backfill_args import (  # noqa: E402
 HOURS = ["00", "06", "12", "18"]
 GFMS_HOURS = ["00", "03", "06", "09", "12", "15", "18", "21"]
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
-# --use-processing-dir: the working files are the jobs' own, never deleted
-KEEP_WORKING_FILES = False
 
 
-def point_folders(out_dir, tmp_root):
-    """every product folder of settings under out_dir, every working folder
-    (but the log folder) under tmp_root, each where settings.py puts it under
-    WORKING_DIR; tmp_root None: the working folders stay where settings.py
-    puts them"""
-    work_root = settings.WORKING_DIR
-    products, working = [], []
-    for name in dir(settings):
-        value = getattr(settings, name)
-        if not (name.isupper() and isinstance(value, str)):
-            continue
-        if value.startswith(settings.PRODUCT_DIR + os.sep):
-            products.append(name)
-        elif value.startswith(settings.WORKING_DIR + os.sep) and name != "LOG_DIR":
-            working.append(name)
+def point_folders(out_dir):
+    """every product folder of settings under out_dir, where settings.py puts
+    it under the production root; the working folders stay where settings.py
+    puts them, in the Processing folder of production.cfg"""
+    products = [
+        name for name in dir(settings)
+        if name.isupper()
+        and isinstance(getattr(settings, name), str)
+        and getattr(settings, name).startswith(settings.PRODUCT_DIR + os.sep)
+    ]
     point_at(out_dir, products)
-    if tmp_root is None:
-        working = []
-    for name in working:
-        rel = os.path.relpath(getattr(settings, name), work_root)
-        setattr(settings, name, os.path.join(tmp_root, rel))
-        os.makedirs(getattr(settings, name), exist_ok=True)
     for name in products:
         os.makedirs(getattr(settings, name), exist_ok=True)
 
@@ -198,13 +180,8 @@ def hwrf(dates, overwrite):
     try:
         for cycle in sorted(cycles):
             try:
-                files = HWRF_tool.HWRF_download(cycles[cycle])
-                if not files:
-                    logging.info(f"HWRF {cycle}: no rainfall data")
-                    continue
-                tiff = HWRF_tool.process_rain(cycle, files)
-                csv, has_data = HWRF_tool.HWRF_extract_by_watershed(tiff)
-                logging.info(f"HWRF {cycle}: {csv}{'' if has_data else ' (no rain over watersheds)'}")
+                # the HWRF job's own download and summary of a cycle
+                HWRF_tool.HWRF_process_cycle(cycle, cycles[cycle])
             except Exception:
                 logging.exception(f"HWRF {cycle} failed")
     finally:
@@ -226,22 +203,18 @@ def dfo(dates, overwrite):
         elif os.path.exists(summary):
             logging.info(f"DFO {adate}: kept, {summary}")
             continue
-        day_dir = os.path.join(settings.DFO_PROC_DIR, day)
         try:
-            if not DFO_tool.dfo_download(day, int(adate[:4])):
+            # the DFO job's own download and processing of a date
+            if not DFO_tool.DFO_date(day, adate):
                 logging.warning(f"DFO {adate}: download failed")
                 continue
-            DFO_tool.DFO_process(day, adate)
         except Exception:
             logging.exception(f"DFO {adate} failed")
         finally:
-            # DFO_process works inside the download folder; the tiles of a
-            # day are large, the folder is deleted unless it is the jobs' own
-            # (--use-processing-dir): then, as in the DFO job, DFO_process
-            # has deleted the tiles of a date it made, and keeps them otherwise
+            # DFO_process works inside the download folder; as in the DFO
+            # job, it has deleted the tiles of a date it made, and keeps them
+            # otherwise
             os.chdir(settings.BASE_DIR)
-            if not KEEP_WORKING_FILES:
-                shutil.rmtree(day_dir, ignore_errors=True)
 
 
 def viirs(dates, overwrite):
@@ -269,12 +242,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[2].strip())
     add_date_args(parser, by_cycle=False)
     add_output_args(parser)
-    parser.add_argument(
-        "--use-processing-dir", action="store_true",
-        help="work in the Processing folder of production.cfg, as the cron "
-        f"jobs do ({settings.WORKING_DIR}): what is already there is used "
-        "and kept (default: a temporary folder, removed at the end)",
-    )
     args = parser.parse_args()
 
     os.makedirs(LOG_DIR, exist_ok=True)
@@ -293,31 +260,20 @@ def main():
         sys.exit("no days between --start and --end (or today)")
     out_dir = os.path.abspath(args.out_dir)
     os.makedirs(settings.WORKING_DIR, exist_ok=True)
-    global KEEP_WORKING_FILES
-    KEEP_WORKING_FILES = args.use_processing_dir
-    tmp_root = (
-        None
-        if args.use_processing_dir
-        else tempfile.mkdtemp(prefix="download_all_", dir=settings.WORKING_DIR)
-    )
     logging.info(
         f"download and summarize {dates[0]} - {dates[-1]} into {out_dir} "
         f"(production root {DEFAULT_ROOT}), working files in "
-        f"{tmp_root or settings.WORKING_DIR}, overwrite={args.overwrite}"
+        f"{settings.WORKING_DIR}, overwrite={args.overwrite}"
     )
-    try:
-        point_folders(out_dir, tmp_root)
-        for name, step in SOURCES:
-            logging.info(f"===== {name} =====")
-            try:
-                step(dates, args.overwrite)
-            except Exception:
-                logging.exception(f"{name} failed")
-            finally:
-                os.chdir(settings.BASE_DIR)
-    finally:
-        if tmp_root:
-            shutil.rmtree(tmp_root, ignore_errors=True)
+    point_folders(out_dir)
+    for name, step in SOURCES:
+        logging.info(f"===== {name} =====")
+        try:
+            step(dates, args.overwrite)
+        except Exception:
+            logging.exception(f"{name} failed")
+        finally:
+            os.chdir(settings.BASE_DIR)
     logging.info(f"finished, log: {log_file}")
 
 

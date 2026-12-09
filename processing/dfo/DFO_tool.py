@@ -272,6 +272,84 @@ def dfo_extract_by_watershed(vtk_file):
     return
 
 
+# the tiles' subdataset of each flood layer
+FLOOD_SUBDATASETS = {
+    "Flood 1-Day 250m": "Flood_1Day_250m",
+    "Flood 1-Day CS 250m": "FloodCS_1Day_250m",
+    "Flood 2-Day 250m": "Flood_2Day_250m",
+    "Flood 3-Day 250m": "Flood_3Day_250m",
+}
+
+
+def layer_image(flood, adate):
+    """the image of a flood layer of a date in DFO_IMG_DIR"""
+    # DFO_20210603_Flood_3-Day_250m.tiff
+    return os.path.join(
+        settings.DFO_IMG_DIR, f"DFO_{adate}_{flood.replace(' ', '_')}.tiff"
+    )
+
+
+def dfo_layer(hdffiles, flood, adate, extract=True):
+    """one flood layer of a date, in the current folder (the date's folder,
+    where DFO_process works): every tile converted to GeoTIFF in the layer's
+    subfolder, their mosaic <layer>.vrt, with extract its table <layer>.csv
+    (dfo_extract_by_watershed), and the layer image (layer_image); the
+    subfolder is deleted. Returns the vrt."""
+    subfolder = flood.replace(" ", "_")
+    os.makedirs(subfolder, exist_ok=True)
+    vrt = f"{subfolder}.vrt"
+    tiff = layer_image(flood, adate)
+
+    subdataset = FLOOD_SUBDATASETS[flood]
+    tiff_list = []
+    # geotiff convert
+    for HDF in hdffiles:
+        nameprefix = "_".join(HDF.split(".")[1:3])
+        inputlayer = f'HDF4_EOS:EOS_GRID:"{HDF}":Grid_Water_Composite:{subdataset}'
+        tile_tiff = nameprefix + "_" + subfolder
+        outputtiff = os.path.join(subfolder, tile_tiff + ".tiff")
+        tiff_list.append(outputtiff)
+        if not os.path.exists(outputtiff):
+            # gdal cmd
+            gdalcmd = f"gdal_translate -of GTiff -co Tiled=Yes {inputlayer} {outputtiff}"
+            # convert geotiff
+            os.system(gdalcmd)
+
+    gdal.BuildVRT(vrt, tiff_list)
+    if extract:
+        # extract flood data
+        dfo_extract_by_watershed(vrt)
+
+    # build geotiff
+    gdalcmd = f"gdal_translate -co TILED=YES -co COMPRESS=LZW -of GTiff {vrt} {tiff}"
+    os.system(gdalcmd)
+
+    # delete tiff folder
+    if os.path.exists(subfolder):
+        shutil.rmtree(subfolder)
+    return vrt
+
+
+def dfo_summary(adate, vrt_list):
+    """the summary of a date: the tables of its four layers (<layer>.csv
+    beside each vrt) merged on pfaf_id, written to DFO_SUM_DIR; returns it"""
+    csv_list = []
+    for vrt in vrt_list:
+        csvfile = vrt.replace(".vrt", ".csv")
+        pdc = pd.read_csv(csvfile)
+        csv_list.append(pdc)
+
+    merged = csv_list[0].merge(csv_list[1], on="pfaf_id")
+    merged = merged.merge(csv_list[2], on="pfaf_id")
+    merged = merged.merge(csv_list[3], on="pfaf_id")
+
+    # save output
+    summary_csv = os.path.join(settings.DFO_SUM_DIR, "DFO_{}.csv".format(adate))
+    merged.to_csv(summary_csv)
+    logging.info(f"generated: {summary_csv}")
+    return summary_csv
+
+
 def DFO_process(folder, adate):
     """processing dfo folder
 
@@ -297,13 +375,6 @@ def DFO_process(folder, adate):
     os.chdir(hdffolder)
 
     floodlayer = FLOOD_LAYERS
-    # new layer name mapping
-    floodsubdataset = {
-        "Flood 1-Day 250m": "Flood_1Day_250m",
-        "Flood 1-Day CS 250m": "FloodCS_1Day_250m",
-        "Flood 2-Day 250m": "Flood_2Day_250m",
-        "Flood 3-Day 250m": "Flood_3Day_250m",
-    }
     # create sub folder if necessary
     for flood in floodlayer:
         subfolder = flood.replace(" ", "_")
@@ -333,63 +404,15 @@ def DFO_process(folder, adate):
     # one step one image operation
     vrt_list = []
     for flood in floodlayer:
-        subfolder = flood.replace(" ", "_")
-        
-        vrt = f"{subfolder}.vrt"
-        # DFO_20210603_Flood_3-Day_250m.tiff
-        tiff = os.path.join(settings.DFO_IMG_DIR, f"DFO_{adate}_{subfolder}.tiff")
+        vrt = f"{flood.replace(' ', '_')}.vrt"
         # skip existing VRT when its image is there too
-        if os.path.exists(vrt) and os.path.exists(tiff):
+        if os.path.exists(vrt) and os.path.exists(layer_image(flood, adate)):
             vrt_list.append(vrt)
             continue
-
-        subdataset = floodsubdataset[flood]
-        tiff_list = []
-        # geotiff convert
-        for HDF in hdffiles:
-            nameprefix = "_".join(HDF.split(".")[1:3])
-            inputlayer = f'HDF4_EOS:EOS_GRID:"{HDF}":Grid_Water_Composite:{subdataset}'
-            tile_tiff = nameprefix + "_" + subfolder
-            outputtiff = os.path.join(subfolder, tile_tiff + ".tiff")
-            tiff_list.append(outputtiff)
-            if not os.path.exists(outputtiff):
-                # gdal cmd
-                gdalcmd = f"gdal_translate -of GTiff -co Tiled=Yes {inputlayer} {outputtiff}"
-                # convert geotiff
-                os.system(gdalcmd)
-        # build vrt
-        # gdalcmd = f"gdalbuildvrt {subfolder}.vrt {subfolder}/*.tiff"
-        # print(gdalcmd)
-        # os.system(gdalcmd)
-
-        gdal.BuildVRT(vrt, tiff_list)
-        vrt_list.append(vrt)
-        # extract flood data
-        dfo_extract_by_watershed(vrt)
-
-        # build geotiff
-        gdalcmd = f"gdal_translate -co TILED=YES -co COMPRESS=LZW -of GTiff {vrt} {tiff}"
-        os.system(gdalcmd)
-
-        # delete tiff folder
-        if os.path.exists(subfolder):
-            shutil.rmtree(subfolder)
+        vrt_list.append(dfo_layer(hdffiles, flood, adate))
 
     # merge flood data into one file
-    csv_list = []
-    for vrt in vrt_list:
-        csvfile = vrt.replace(".vrt", ".csv")
-        pdc = pd.read_csv(csvfile)
-        csv_list.append(pdc)
-
-    merged = csv_list[0].merge(csv_list[1], on="pfaf_id")
-    merged = merged.merge(csv_list[2], on="pfaf_id")
-    merged = merged.merge(csv_list[3], on="pfaf_id")
-
-    # save output
-    summary_csv = os.path.join(settings.DFO_SUM_DIR, "DFO_{}.csv".format(adate))
-    merged.to_csv(summary_csv)
-    logging.info(f"generated: {summary_csv}")
+    dfo_summary(adate, vrt_list)
 
     # zip the original folder
     if settings.config["storage"].getboolean("dfo_save"):
@@ -457,6 +480,18 @@ def empty_summary(on_host):
         )
 
 
+def DFO_date(day_num, adate):
+    """download (dfo_download) and process (DFO_process) a date (its day
+    number on the host, YYYYMMDD); False when the download failed"""
+    logging.info(f"download: {day_num} ({adate})")
+    if not dfo_download(day_num, int(adate[:4])):
+        return False
+    logging.info(f"download finished: {day_num}")
+    logging.info(f"processing: {day_num} ({adate})")
+    DFO_process(day_num, adate)
+    return True
+
+
 def DFO_cron():
     """cron job to process DFO"""
 
@@ -482,17 +517,13 @@ def DFO_cron():
         # a failed or broken date never stops the run: it stays unprocessed,
         # is retried on the next run and filled by empty_summary below
         try:
-            logging.info(f"download: {key} ({datelist[key]})")
-            if not dfo_download(key, int(datelist[key][:4])):
+            if not DFO_date(key, datelist[key]):
                 logging.warning(
                     f"download failed for {key} ({datelist[key]}), skipping: the "
                     "date stays unprocessed and is retried on the next run"
                 )
                 continue
 
-            logging.info(f"download finished: {key}")
-            logging.info(f"processing: {key} ({datelist[key]})")
-            DFO_process(key, datelist[key])
             # run DFO_MoM
             update_DFO_MoM(datelist[key])
             logging.info(f"processing finished: {key}")
@@ -522,13 +553,9 @@ def DFO_fixdate(adate):
 
     key = [k for k, v in datelist.items() if v == adate][0]
     logging.info(f"try to fix a date: {adate}")
-    logging.info(f"download: {key} ({adate})")
-    if not dfo_download(key, int(adate[:4])):
+    if not DFO_date(key, adate):
         logging.warning(f"download failed for {key} ({adate})")
         return
-    logging.info(f"download finished: {key}")
-    logging.info(f"processing: {key} ({adate})")
-    DFO_process(key, adate)
     update_DFO_MoM(adate)
     logging.info(f"processing finished: {key}")
 

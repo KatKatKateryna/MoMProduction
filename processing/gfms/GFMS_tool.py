@@ -541,11 +541,17 @@ def GFMS_fix_duration(csv0, csvlist):
         df = None
 
 
+def GFMS_window_dir():
+    """a new folder for one run's window files, shared by every cycle of the
+    run; the caller removes it at the end of the run: the window files are
+    downloaded again on every run, the host rewrites them"""
+    return tempfile.mkdtemp(prefix="window_", dir=settings.GFMS_PROC_DIR)
+
+
 def GFMS_processing(proc_dates_list):
     """process GFMS data with a given list of dates"""
 
-    # the window files are downloaded again on every run: the host rewrites them
-    window_dir = tempfile.mkdtemp(prefix="window_", dir=settings.GFMS_PROC_DIR)
+    window_dir = GFMS_window_dir()
     try:
         _GFMS_processing(proc_dates_list, window_dir)
     finally:

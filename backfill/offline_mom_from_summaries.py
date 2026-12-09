@@ -5,8 +5,8 @@ offline_mom_from_summaries.py
        --end (YYYYMMDD; default: up to today, as far as the cycles have come)
        from summaries that already exist locally, into --out-dir
 
-    Everything is read from the Products tree of a root; the processing tree
-    is never read, and its folders are pointed at the temporary folder.
+    Everything is read from the Products tree of a root; the MoM steps work
+    in the Processing folder of production.cfg, as the cron jobs do.
 
     Step files (the lead times): a cycle's step file is read from the input
     root's summary folders (GFMS/GFMS_summary/steps, HAFS/HAFS_summary/steps)
@@ -43,8 +43,8 @@ offline_mom_from_summaries.py
     Offline: nothing is downloaded or requested from any host. A cycle whose
     GFMS summary is missing is skipped (the MoM would download GFMS), and a
     missing rain summary is never filled in from the hosts. The MoM steps'
-    temporary files go to a temporary folder (removed at the end), the log to
-    backfill/logs/.
+    working files go to the jobs' folders in the Processing folder of
+    production.cfg, the log to backfill/logs/.
 
     Rain: each chain uses only its own rain summary, of the previous cycle;
     the chains are never mixed. Both chains go on without rain when neither
@@ -69,9 +69,11 @@ offline_mom_from_summaries.py
                 else the one 12 h before, else none
 
     Order: the GFMS MoM, the HWRF chain and the HAFS chain (MoM,
-    +DFO+VIIRS and final alert of each cycle) run in parallel, each in its
-    own process; then the DFO and VIIRS MoM of each day, one process per
-    chain (they read that chain's 18 MoM and DFO MoM).
+    +DFO+VIIRS and final alert of each cycle), one after the other, each in
+    its own process; then the DFO and VIIRS MoM of each day, one process per
+    chain (they read that chain's 18 MoM and DFO MoM). One at a time, as the
+    cron jobs run: the chains share working files in the Processing folder
+    (e.g. GFMS_w_score_<cycle>.csv).
 
 **EXAMPLE**
     python backfill/offline_mom_from_summaries.py --start 20261105 --out-dir <rerun folder> --dry-run
@@ -87,9 +89,7 @@ import glob
 import multiprocessing
 import logging
 import os
-import shutil
 import sys
-import tempfile
 from datetime import datetime, timezone
 
 # the project modules are one folder up
@@ -120,8 +120,6 @@ from processing.watershed_cells import raster_summary  # noqa: E402
 HOURS = ["00", "06", "12", "18"]
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
 DEFAULT_ROOT = os.path.dirname(settings.PRODUCT_DIR)  # holds Products/
-PROC_DIRS = ["GFMS_PROC_DIR", "HWRF_PROC_DIR", "DFO_PROC_DIR", "VIIRS_PROC_DIR",
-             "HAFS_PROC_DIR", "HAFS_WORK_DIR", "HAFS_DONE_DIR", "DFO_FILLED_DIR"]
 # the step files: read from the input root when there (step_file), else
 # rebuilt into the same folders under the out-dir, one folder for the whole
 # run, so the parallel processes rebuild a cycle once between them
@@ -145,14 +143,14 @@ CHAINS = {
 GLOFAS_DFO = ["GLOFAS_DIR", "GLOFAS_SUM_DIR", "DFO_SUM_DIR"]
 # every folder the backfill touches, where settings.py puts it relative to the
 # data root (read before any is changed). The same structure is used under the
-# input root, the out-dir and the temporary roots, so none of them invents a
+# input root and the out-dir, so none of them invents a
 # layout and an out-dir can be compared with the production tree directly.
 LAYOUT = {
     name: os.path.relpath(getattr(settings, name), DEFAULT_ROOT)
-    for name in INPUT_DIRS + PROC_DIRS + STEP_DIRS + OUT_DIRS
+    for name in INPUT_DIRS + STEP_DIRS + OUT_DIRS
 }
 # every settings value changed here, put back at the end
-PATCHED = PROC_DIRS + INPUT_DIRS + STEP_DIRS + [
+PATCHED = INPUT_DIRS + STEP_DIRS + [
     "HWRF_SUM_PREFIX", "HWRF_FILE_TAG", "GFMS_MOM_DIR", "HWRF_MOM_DIR",
     "DFO_MOM_DIR", "VIIRS_MOM_DIR", "FINAL_MOM_DIR",
     # utilities.hafs_folders() points the HWRF/DFO/VIIRS folders at these
@@ -185,12 +183,6 @@ class Folders:
     def out(self, name):
         return self.under(self.out_dir, name)
 
-    def temp(self, root, name):
-        """a working folder under a temporary root, created"""
-        path = self.under(root, name)
-        os.makedirs(path, exist_ok=True)
-        return path
-
     def rain_summary(self, chain, cycle):
         """rain summary of a cycle (YYYYMMDDHH) for a chain"""
         sum_dir, prefix = CHAINS[chain]["rain"]
@@ -209,9 +201,9 @@ def step_file(folders, step_dir, summary_csv):
 
 
 @contextlib.contextmanager
-def offline(folders, tmpdir):
-    """no host access, the inputs under the input root, temporary files in
-    tmpdir; everything put back afterwards"""
+def offline(folders):
+    """no host access, the inputs under the input root, the working files in
+    the Processing folder of production.cfg; everything put back afterwards"""
     saved = {k: getattr(settings, k) for k in PATCHED}
     saved_fixdate = GFMS_tool.GFMS_fixdate
     saved_processing = GFMS_tool.GFMS_processing
@@ -221,8 +213,6 @@ def offline(folders, tmpdir):
         GFMS_MoM.gfms_steps_csv, GFMS_tool.gfms_steps_csv, HWRF_MoM.hafs_steps_csv
     )
     try:
-        for k in PROC_DIRS:
-            setattr(settings, k, folders.temp(tmpdir, k))
         for k in STEP_DIRS:
             setattr(settings, k, folders.out(k))
         gfms_steps = lambda summary_csv: step_file(folders, "GFMS_STEP_DIR", summary_csv)  # noqa: E731
@@ -319,7 +309,7 @@ def mom_outputs(folders, adate):
     return sorted(f for p in patterns for f in glob.glob(p))
 
 
-def gfms_steps_from_image(folders, stamp, tmpdir):
+def gfms_steps_from_image(folders, stamp):
     """the GFMS step file of a cycle: the input root's (step_file), else
     rebuilt into the out-dir's GFMS_STEP_DIR from the cycle's images in
     Products as GFMS_tool makes it when it processes a cycle: the cells of the
@@ -356,7 +346,7 @@ def gfms_steps_from_image(folders, stamp, tmpdir):
     return path
 
 
-def hafs_steps_from_records(folders, cycle, tmpdir):
+def hafs_steps_from_records(folders, cycle):
     """the HAFS step file of a rain cycle: the input root's (step_file), else
     rebuilt into the out-dir's HAFS_STEP_DIR from the rain records kept in
     Products: every storm's 3 h steps merged and then
@@ -378,18 +368,12 @@ def hafs_steps_from_records(folders, cycle, tmpdir):
         return None
     storms = sorted({os.path.basename(f).split(".")[0] for f in files})
 
-    grids, hours = [], 0
-    for storm in storms:
-        grid, top, left, hour = HAFS_tool.storm_rain(cycle, storm)
-        hours = max(hours, hour)
-        grids.append((grid, top, left))
-    grid, top, left = HAFS_tool.merge(grids)
-    HAFS_tool.HAFS_extract_by_watershed(
-        os.path.join(tmpdir, f"hafs.{cycle}rainfall.csv"),
-        grid, top, left,
-        lambda: HAFS_tool.merged_steps(cycle, storms),
+    # the HAFS job's own merge and extraction (process_rain); the summary
+    # goes where process_rain makes it, in the HAFS job's working folder
+    HAFS_tool.rain_summary(
+        cycle, storms, HAFS_tool.storms_rain(cycle, storms),
+        os.path.join(settings.HAFS_WORK_DIR, f"hafs.{cycle}rainfall.csv"),
         path,
-        n_steps=hours // 3,
     )
     logging.info(
         f"HAFS step file from the rain records: {os.path.basename(path)} "
@@ -417,9 +401,9 @@ def run_step(name, func, *args, workdir=None):
         os.chdir(settings.BASE_DIR)
 
 
-def backfill_gfms(folders, adate, dry_run, tmpdir):
+def backfill_gfms(folders, adate, dry_run):
     if not dry_run:
-        gfms_steps_from_image(folders, adate + "00", tmpdir)
+        gfms_steps_from_image(folders, adate + "00")
     gfmscsv = gfms_sum(adate + "00")
     glofascsv = glofas_for_cycle(adate + "00") or ""
     logging.info(
@@ -431,7 +415,7 @@ def backfill_gfms(folders, adate, dry_run, tmpdir):
                  workdir=settings.GFMS_PROC_DIR)
 
 
-def backfill_chain(folders, tmpdir, chain, adate, dry_run, hours=HOURS):
+def backfill_chain(folders, chain, adate, dry_run, hours=HOURS):
     """MoM, +DFO+VIIRS and final alert of the 4 cycles of a day for a chain,
     return the cycles run"""
     now = datetime.now(timezone.utc)
@@ -452,9 +436,9 @@ def backfill_chain(folders, tmpdir, chain, adate, dry_run, hours=HOURS):
         rain_cycle, rain_sum = rain_for_cycle(adatehour)
         # the step files the lead times need, from the Products data
         if not dry_run:
-            gfms_steps_from_image(folders, adatehour, tmpdir)
+            gfms_steps_from_image(folders, adatehour)
             if chain == "HAFS":
-                hafs_steps_from_records(folders, rain_cycle, tmpdir)
+                hafs_steps_from_records(folders, rain_cycle)
         # the files the production finders pick for this cycle
         dfo = dfo_for_cycle(adatehour)[0]
         viirs = viirs_for_cycle(adatehour)[0]
@@ -486,25 +470,22 @@ def backfill_dfo_viirs(chain, adate, cycles_done, dry_run):
 
 
 def in_process(name, func):
-    """run func(tmpdir) offline in this process, with its own temporary folder"""
+    """run func() in this process"""
     multiprocessing.current_process().name = name
-    tmpdir = tempfile.mkdtemp(prefix=f"mom_backfill_{name}_")
     try:
-        return func(tmpdir)
+        return func()
     except Exception:
         logging.exception(f"{name} failed")
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def run_gfms(job):
     folders, dates, args = job
 
-    def work(tmpdir):
-        with offline(folders, tmpdir):
+    def work():
+        with offline(folders):
             for adate in dates:
                 logging.info(f"===== GFMS MoM {adate} =====")
-                backfill_gfms(folders, adate, args.dry_run, tmpdir)
+                backfill_gfms(folders, adate, args.dry_run)
     return in_process("GFMS", work)
 
 
@@ -513,13 +494,13 @@ def run_chain(job, chain):
     {day: cycles run}"""
     folders, dates, args = job
 
-    def work(tmpdir):
+    def work():
         done = {}
-        with offline(folders, tmpdir):
+        with offline(folders):
             use_chain(folders, chain)
             for adate in dates:
                 logging.info(f"===== {chain} chain {adate} =====")
-                done[adate] = backfill_chain(folders, tmpdir, chain, adate, args.dry_run)
+                done[adate] = backfill_chain(folders, chain, adate, args.dry_run)
         return done
     return in_process(chain, work) or {}
 
@@ -528,8 +509,8 @@ def run_dfo_viirs(job, chain, cycles_done):
     """DFO and VIIRS MoM of every day of a chain"""
     folders, dates, args = job
 
-    def work(tmpdir):
-        with offline(folders, tmpdir):
+    def work():
+        with offline(folders):
             use_chain(folders, chain)
             for adate in dates:
                 backfill_dfo_viirs(chain, adate, cycles_done.get(adate, []), args.dry_run)
@@ -575,16 +556,18 @@ def main():
                     os.remove(f)
 
 
-    # the MoM code changes settings and the working folder, so the parallel
-    # parts are processes (forked: they inherit the settings and the log)
+    # the MoM code changes settings and the working folder, so each part is
+    # a process of its own (forked: they inherit the settings and the log);
+    # one at a time, as the cron jobs run, since they share the working
+    # files in the Processing folder
     ctx = multiprocessing.get_context("fork")
     job = (folders, dates, args)
-    with ctx.Pool(1 + len(chains)) as pool:
+    with ctx.Pool(1, maxtasksperchild=1) as pool:
         phase1 = [pool.apply_async(run_gfms, (job,))]
         phase1 += [pool.apply_async(run_chain, (job, chain)) for chain in chains]
         results = [r.get() for r in phase1]
     cycles_done = dict(zip(chains, results[1:]))
-    with ctx.Pool(len(chains)) as pool:
+    with ctx.Pool(1, maxtasksperchild=1) as pool:
         phase2 = [pool.apply_async(run_dfo_viirs, (job, chain, cycles_done[chain])) for chain in chains]
         [r.get() for r in phase2]
 

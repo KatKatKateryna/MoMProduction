@@ -32,14 +32,9 @@ from processing.hafs.HAFS_tool import (  # noqa: E402
     HAFS_download,
     exists,
     list_storms,
+    record_path,
     swath_url,
 )
-
-
-def record_path(stamp, storm):
-    """where HAFS_download keeps a storm's rain records of a cycle"""
-    name = f"{storm}.{stamp}.{settings.HAFS_MODEL}.parent.swath.prate.grb2"
-    return os.path.join(settings.HAFS_STEPS_DIR, stamp, name)
 
 
 def main():

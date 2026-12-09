@@ -1,9 +1,12 @@
 """
 online_dfo_images_from_host.py
     -- the images of all four DFO layers of the dates from --start to --end
-       (YYYYMMDD; default: up to today), one date at a time from the oldest;
-       the tiles of a date are deleted once it is done. Summaries are not
-       touched.
+       (YYYYMMDD; default: up to today), one date at a time from the oldest,
+       in the DFO job's own folder of the Processing folder of production.cfg
+       (DFO_PROC_DIR/<day number>), with the DFO job's own steps: tiles
+       already there are used as the DFO job uses them (dfo_download) and
+       kept, and each layer is made as DFO_process makes it (dfo_layer,
+       without its table). Summaries are not touched.
 
     Today is never made: its tiles are not complete until the next day. Every
     other date is first looked up on the host with the DFO job's own
@@ -28,61 +31,16 @@ online_dfo_images_from_host.py
 import argparse
 import logging
 import os
-import shutil
-import subprocess
 import sys
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests  # noqa: E402
-from osgeo import gdal  # noqa: E402
 
 import settings  # noqa: E402
 from backfill_args import add_date_args, add_output_args, days, point_at  # noqa: E402
 import processing.dfo.DFO_tool as dfo  # noqa: E402
-
-SUBDATASETS = {
-    "Flood 1-Day 250m": "Flood_1Day_250m",
-    "Flood 1-Day CS 250m": "FloodCS_1Day_250m",
-    "Flood 2-Day 250m": "Flood_2Day_250m",
-    "Flood 3-Day 250m": "Flood_3Day_250m",
-}
-
-
-def layer_image(flood, adate):
-    """the image of a DFO layer of a date in DFO_IMG_DIR"""
-    return os.path.join(settings.DFO_IMG_DIR, f"DFO_{adate}_{flood.replace(' ', '_')}.tiff")
-
-
-def build_layer(day_dir, hdffiles, flood, adate):
-    layer = flood.replace(" ", "_")
-    tile_dir = os.path.join(day_dir, layer)
-    os.makedirs(tile_dir, exist_ok=True)
-    tiffs = []
-    for hdf in hdffiles:
-        tiff = os.path.join(tile_dir, "_".join(hdf.split(".")[1:3]) + ".tiff")
-        source = (
-            f'HDF4_EOS:EOS_GRID:"{os.path.join(day_dir, hdf)}":'
-            f"Grid_Water_Composite:{SUBDATASETS[flood]}"
-        )
-        subprocess.run(
-            ["gdal_translate", "-q", "-of", "GTiff", "-co", "TILED=YES", source, tiff],
-            check=True,
-        )
-        tiffs.append(tiff)
-    vrt = os.path.join(day_dir, f"{layer}.vrt")
-    gdal.BuildVRT(vrt, tiffs).FlushCache()
-    image = layer_image(flood, adate)
-    part = image + ".part"
-    subprocess.run(
-        ["gdal_translate", "-q", "-co", "TILED=YES", "-co", "COMPRESS=LZW", "-of",
-         "GTiff", vrt, part],
-        check=True,
-    )
-    os.replace(part, image)
-    shutil.rmtree(tile_dir)
-    logging.info(f"generated: {image}")
 
 
 def main():
@@ -95,8 +53,6 @@ def main():
     )
     point_at(args.out_dir, ["DFO_IMG_DIR"])
     os.makedirs(settings.DFO_IMG_DIR, exist_ok=True)
-    # its own folder, apart from the DFO job's
-    settings.DFO_PROC_DIR = os.path.join(settings.DFO_PROC_DIR, "images_backfill")
     os.makedirs(settings.DFO_PROC_DIR, exist_ok=True)
     today = datetime.now(timezone.utc).strftime("%Y%m%d")
     on_host = dfo.host_dates()
@@ -119,7 +75,7 @@ def main():
             continue
         floods = [
             flood for flood in dfo.FLOOD_LAYERS
-            if args.overwrite or not os.path.exists(layer_image(flood, adate))
+            if args.overwrite or not os.path.exists(dfo.layer_image(flood, adate))
         ]
         if not floods:
             logging.info(f"kept: {adate}")
@@ -130,16 +86,18 @@ def main():
             if not dfo.dfo_download(day, int(adate[:4])):
                 logging.warning(f"download failed: {day} ({adate})")
                 continue
-            hdffiles = sorted(f for f in os.listdir(day_dir) if f.endswith(".hdf"))
+            # the DFO job's own layer step (DFO_tool.dfo_layer), in the
+            # date's folder as DFO_process works there, without the tables
+            os.chdir(day_dir)
+            hdffiles = sorted(f for f in os.listdir() if f.endswith(".hdf"))
             logging.info(f"{adate}: {len(hdffiles)} tiles")
             for flood in floods:
-                build_layer(day_dir, hdffiles, flood, adate)
+                dfo.dfo_layer(hdffiles, flood, adate, extract=False)
+                logging.info(f"generated: {dfo.layer_image(flood, adate)}")
         except Exception:
             logging.exception(f"failed: {day} ({adate})")
         finally:
-            shutil.rmtree(day_dir, ignore_errors=True)
-            logging.info(f"tiles deleted: {day} ({adate})")
-    shutil.rmtree(settings.DFO_PROC_DIR, ignore_errors=True)
+            os.chdir(settings.BASE_DIR)
     logging.info("finished")
 
 
