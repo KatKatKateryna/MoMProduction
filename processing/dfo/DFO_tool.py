@@ -405,8 +405,12 @@ def DFO_process(folder, adate):
     vrt_list = []
     for flood in floodlayer:
         vrt = f"{flood.replace(' ', '_')}.vrt"
-        # skip existing VRT when its image is there too
-        if os.path.exists(vrt) and os.path.exists(layer_image(flood, adate)):
+        # skip existing VRT when its table and image are there too
+        if (
+            os.path.exists(vrt)
+            and os.path.exists(vrt.replace(".vrt", ".csv"))
+            and os.path.exists(layer_image(flood, adate))
+        ):
             vrt_list.append(vrt)
             continue
         vrt_list.append(dfo_layer(hdffiles, flood, adate))
@@ -414,6 +418,17 @@ def DFO_process(folder, adate):
     # merge flood data into one file
     dfo_summary(adate, vrt_list)
 
+    dfo_zip_and_remove_tiles(adate)
+
+    # switch back script folder
+    os.chdir(settings.BASE_DIR)
+
+    return
+
+
+def dfo_zip_and_remove_tiles(adate):
+    """after a date's summary, in its folder (the current one): the folder
+    zipped when dfo_save is on in production.cfg, then its tiles removed"""
     # zip the original folder
     if settings.config["storage"].getboolean("dfo_save"):
         zipped = os.path.join(settings.DFO_PROC_DIR, "DFO_{}.zip".format(adate))
@@ -436,11 +451,6 @@ def DFO_process(folder, adate):
     for entry in os.listdir():
         if ".hdf" in entry:
             os.remove(entry)
-
-    # switch back script folder
-    os.chdir(settings.BASE_DIR)
-
-    return
 
 
 def empty_summary(on_host):

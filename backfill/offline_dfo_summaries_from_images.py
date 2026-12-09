@@ -13,7 +13,9 @@ offline_dfo_summaries_from_images.py
     without all four images, or today or later, is skipped. The layer
     mosaics and tables are made, and kept, in the DFO job's own folder of the
     date in the Processing folder of production.cfg (DFO_PROC_DIR/<day
-    number>), where DFO_process makes them.
+    number>), where DFO_process makes them; after the summary the date's
+    tiles there are removed (zipped first when dfo_save is on), as
+    DFO_process does.
 
 **EXAMPLE** (from the repository root, conda environment active)
     python backfill/offline_dfo_summaries_from_images.py --start 20261030 --end 20261031
@@ -62,8 +64,10 @@ def rebuild(adate, overwrite):
             gdal.BuildVRT(vrt, [image]).FlushCache()
             dfo.dfo_extract_by_watershed(vrt)
             vrt_list.append(vrt)
-        # the DFO job's own summary of the four layer tables
+        # the DFO job's own summary of the four layer tables, then its tiles
+        # removed (zipped first when dfo_save is on) as DFO_process does
         dfo.dfo_summary(adate, vrt_list)
+        dfo.dfo_zip_and_remove_tiles(adate)
     finally:
         os.chdir(cwd)
 
