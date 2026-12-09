@@ -35,8 +35,12 @@ load_dotenv()
 
 # total number of hdf files
 DFO_TOTAL_TILES = 287
-# a date is processed with at least this share of DFO_TOTAL_TILES
+# an earlier download is reused, not downloaded again, with at least this
+# share of DFO_TOTAL_TILES
 DFO_MIN_TILE_SHARE = 0.8
+# a date's tiles are processed when there are at least this share of
+# DFO_TOTAL_TILES: better fewer tiles than a skipped date
+DFO_MIN_PROCESS_SHARE = 0.5
 DFO_MINIMUM_TILES = 280
 
 # a date still without DFO data this many days later gets an all-zero
@@ -310,7 +314,7 @@ def DFO_process(folder, adate):
         hdffiles.append(HDF)
 
     # check the number of files
-    if len(hdffiles) < DFO_MIN_TILE_SHARE * DFO_TOTAL_TILES:
+    if len(hdffiles) < DFO_MIN_PROCESS_SHARE * DFO_TOTAL_TILES:
         logging.warning(f"Not enough files: {folder}")
         return
 
