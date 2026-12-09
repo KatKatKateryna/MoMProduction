@@ -17,6 +17,8 @@ import re
 import pandas as pd
 import requests
 from dotenv import load_dotenv
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 load_dotenv()
 
@@ -34,6 +36,20 @@ REPO = os.getenv("GITHUB_REPO")
 BRANCH = "main"
 # a concurrent job may move the branch between our read and our update
 RETRIES = 3
+
+# a transient failure of the API itself (GitHub 5xx, a rate limit, a dropped
+# or timed-out connection) is retried by the session, for every call, with a
+# growing wait (0, 10, 20, 40 s); the last response still goes to the
+# caller's own checks. Writes are safe to repeat: a merge already done is a
+# 204, a ref already made a 422 the callers expect.
+API_RETRY = Retry(
+    total=5,
+    backoff_factor=5,
+    status_forcelist=(429, 500, 502, 503, 504),
+    allowed_methods=None,
+    respect_retry_after_header=True,
+    raise_on_status=False,
+)
 
 
 def gh(session, method, path, **kwargs):
@@ -53,6 +69,7 @@ def github_session(label, dry_run=False):
         logging.info(f"{label}: no GitHub token configured, skipped")
         return None
     session = requests.Session()
+    session.mount("https://", HTTPAdapter(max_retries=API_RETRY))
     # a dry run never writes, not even the main branch of a new repo
     session.mom_dry_run = dry_run
     session.headers.update(
